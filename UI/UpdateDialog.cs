@@ -63,7 +63,7 @@ public class UpdateDialog : Form
         }
         if (MainForm.I.Busy)
         {
-            MessageBox.Show(this, L.T("Şu anda bir işlem sürüyor. Bitince tekrar dene."), "UPO", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            HudMessageBox.Show(this, L.T("Şu anda bir işlem sürüyor. Bitince tekrar dene."), "UPO", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         updateBtn.Enabled = skipBtn.Enabled = false;

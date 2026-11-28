@@ -70,7 +70,12 @@ public static class Updater
     public static async Task<string> Download(UpdateManifest m, Action<double> progress, CancellationToken ct)
     {
         Directory.CreateDirectory(Dir);
-        foreach (var old in Directory.GetFiles(Dir)) try { File.Delete(old); } catch { }
+        // Kurulum dosyası yönetici olarak çalıştırılacak: klasörü kilitle ve içindeki her şeyi (alt klasörler dahil) sil,
+        // böylece yanına konmuş bir DLL kurulum tarafından yüklenemez.
+        Paths.Secure(Dir);
+        foreach (var old in Directory.GetFiles(Dir)) try { File.Delete(old); } catch (Exception ex) { Diag.Write("Updater eski dosya " + old, ex); }
+        foreach (var old in Directory.GetDirectories(Dir)) try { Directory.Delete(old, true); } catch (Exception ex) { Diag.Write("Updater eski klasör " + old, ex); }
+        if (Directory.EnumerateFileSystemEntries(Dir).Any()) throw new Exception(L.T("Güncelleme klasörü temizlenemedi; güvenlik için güncelleme durduruldu."));
         var file = Path.Combine(Dir, m.Setup);
         using (var resp = await Http.GetAsync(SetupUrl(m), HttpCompletionOption.ResponseHeadersRead, ct))
         {

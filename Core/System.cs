@@ -20,7 +20,7 @@ public class SysInfo
             names = names.Where(n => !Regex.IsMatch(n, "basic|virtual|remote|parsec|meta", RegexOptions.IgnoreCase)).ToList();
             s.Gpu = names.FirstOrDefault(n => Regex.IsMatch(n, "nvidia|geforce|radeon|amd|arc", RegexOptions.IgnoreCase)) ?? names.FirstOrDefault() ?? "?";
         }
-        catch { }
+        catch (Exception ex) { Diag.Write("SysInfo GPU", ex); }
         // Takılı RAM modüllerinin toplamı (ör. 16 GB). Okunamazsa Windows'un kullanılabilir bellek değerine düşülür.
         try
         {
@@ -83,7 +83,7 @@ public static class Vbs
                 return (st, h);
             }
         }
-        catch { }
+        catch (Exception ex) { Diag.Write("Vbs.Runtime", ex); }
         return (-1, false);
     }
 
@@ -143,7 +143,7 @@ public static class Startup
                     list.Add(Make(n, k.GetValue(n)?.ToString() ?? "", label, hive, Approved + appr));
                 }
             }
-            catch { }
+            catch (Exception ex) { Diag.Write("Startup " + run, ex); }
         }
         void FromDir(Environment.SpecialFolder f, string hive, string label)
         {
@@ -158,7 +158,7 @@ public static class Startup
                     list.Add(Make(n, file, label, hive, Approved + "StartupFolder"));
                 }
             }
-            catch { }
+            catch (Exception ex) { Diag.Write("Startup klasörü " + f, ex); }
         }
         FromReg("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Run", "Run", L.T("Kullanıcı"));
         FromReg("HKLM", @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "Run", L.T("Tüm kullanıcılar"));
@@ -285,7 +285,7 @@ public static class Scanner
         var r = new ScanResult { Time = DateTime.Now, Sys = sys };
         foreach (var t in Tweaks.All)
         {
-            if (!t.Supported || Settings.S.NeverTouch.Contains(t.Id)) continue;
+            if (!t.Scored || !t.Supported || Settings.S.NeverTouch.Contains(t.Id)) continue;
             r.Items.Add(new ScanItem { Id = t.Id, Title = t.Title, Detail = t.Desc, Cat = t.Cat, Ok = t.IsApplied(), Weight = t.Weight });
         }
 
@@ -315,7 +315,7 @@ public static class Scanner
                 Detail = L.F("{0} sürücüsünde %{1} boş ({2}). %15'in altı yavaşlamaya yol açabilir.", d.Name, Math.Round(free * 100), Fmt.Size(d.AvailableFreeSpace)),
             });
         }
-        catch { }
+        catch (Exception ex) { Diag.Write("Scanner disk", ex); }
 
         var (vbs, hvci) = Vbs.Runtime();
         r.Items.Add(new ScanItem

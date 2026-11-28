@@ -23,6 +23,10 @@ public class AppSettings
     public string BenchLength = "normal"; // short | normal | long
     public string ReportDir = "desktop";  // desktop | documents
 
+    // Sistem tepsisi (v1.6)
+    public bool TrayOnMinimize = true;   // simge durumuna küçültünce görev çubuğundan gizlenip tepside kalır
+    public bool TrayOnClose;             // kapat (X) düğmesi uygulamayı kapatmak yerine tepsiye küçültür
+
     // Güncelleme
     public bool AutoUpdate = true;
     public string SkipVersion;
@@ -38,13 +42,13 @@ public static class Settings
     public static void Load()
     {
         try { if (File.Exists(FilePath)) S = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Paths.Json) ?? new(); }
-        catch { S = new(); }
+        catch (Exception ex) { Diag.Write("Settings.Load", ex); S = new(); }
         S.NeverTouch ??= new(); S.StartupWhitelist ??= new();
     }
 
     public static void Save()
     {
-        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(S, Paths.Json)); } catch { }
+        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(S, Paths.Json)); } catch (Exception ex) { Diag.Write("Settings.Save", ex); }
         Changed?.Invoke();
     }
 

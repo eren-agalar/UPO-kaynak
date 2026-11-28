@@ -293,7 +293,7 @@ public class RestorePage : PageBase
     {
         var chosen = all ? Backup.Groups().Select(g => g.Key).ToHashSet()
                          : list.Controls.OfType<RowItem>().Where(r => r.Checked && r.Data is string).Select(r => (string)r.Data).ToHashSet();
-        if (chosen.Count == 0) { MessageBox.Show(Main, L.T("Geri alınacak bir şey seçilmedi."), "UPO"); return; }
+        if (chosen.Count == 0) { HudMessageBox.Show(Main, L.T("Geri alınacak bir şey seçilmedi."), "UPO"); return; }
         if (!Main.Confirm(L.F("{0} ayar grubu orijinal hâline döndürülecek. Devam edilsin mi?", chosen.Count), "Geri al")) return;
         _ = Run(L.T("Geri alınıyor"), async () =>
         {

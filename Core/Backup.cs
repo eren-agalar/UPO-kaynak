@@ -50,7 +50,7 @@ public static class Reg
 
 public class BackupEntry
 {
-    public string Type;      // reg | pscheme | psetting
+    public string Type;      // reg | pscheme | psetting | cmd
     public string Group;     // hangi modül/ayar
     public string Hive, Path, Name, Extra;
     public bool Existed;
@@ -68,10 +68,11 @@ public static class Backup
     public static void Load()
     {
         try { if (File.Exists(FilePath)) Entries = JsonSerializer.Deserialize<List<BackupEntry>>(File.ReadAllText(FilePath), Paths.Json) ?? new(); }
-        catch
+        catch (Exception ex)
         {
+            Diag.Write("Backup.Load (bozuk yedek dosyası kenara alındı)", ex);
             // Bozuk yedek dosyasını silmek yerine kenara al.
-            try { File.Copy(FilePath, FilePath + ".bozuk-" + DateTime.Now.ToString("yyyyMMddHHmmss"), true); } catch { }
+            try { File.Copy(FilePath, FilePath + ".bozuk-" + DateTime.Now.ToString("yyyyMMddHHmmss"), true); } catch (Exception ex2) { Diag.Write("Backup.Load kopya", ex2); }
             Entries = new();
         }
     }
@@ -123,10 +124,11 @@ public static class Backup
             if (Entries.Any(e => e.Type == "reg" && e.Hive == hive && string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase)
                                   && string.Equals(e.Name, name, StringComparison.OrdinalIgnoreCase))) return;
             var e = new BackupEntry { Type = "reg", Group = group, Hive = hive, Path = path, Name = name, Time = DateTime.Now };
-            try
+            // Orijinal değer okunamazsa hata fırlatılır ve ayar uygulanmaz. (Eskiden "yoktu" diye kaydediliyordu;
+            // geri alırken var olan değer silinebiliyordu.)
+            using (var b = Reg.Base(hive))
+            using (var k = b.OpenSubKey(path))
             {
-                using var b = Reg.Base(hive);
-                using var k = b.OpenSubKey(path);
                 var v = k?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
                 if (v != null)
                 {
@@ -136,7 +138,6 @@ public static class Backup
                     e.Data = Ser(v, kind);
                 }
             }
-            catch { }
             Entries.Add(e);
             Save();
         }
@@ -158,6 +159,20 @@ public static class Backup
         {
             if (Entries.Any(e => e.Type == "psetting" && e.Path == scheme && e.Name == sub && e.Extra == setting)) return;
             Entries.Add(new BackupEntry { Type = "psetting", Group = group, Path = scheme, Name = sub, Extra = setting, Data = ac.ToString(), Time = DateTime.Now });
+            Save();
+        }
+    }
+
+    /// <summary>
+    /// Kayıt defteri dışında bir ayarı (ör. netsh) geri almak için çalıştırılacak komutu saklar.
+    /// <paramref name="key"/> aynı ayarın iki kez kaydedilmesini önler; ilk (orijinal) değer korunur.
+    /// </summary>
+    public static void RecordCommand(string group, string key, string exe, string restoreArgs)
+    {
+        lock (Lock)
+        {
+            if (Entries.Any(e => e.Type == "cmd" && e.Name == key)) return;
+            Entries.Add(new BackupEntry { Type = "cmd", Group = group, Name = key, Path = exe, Data = restoreArgs, Time = DateTime.Now });
             Save();
         }
     }
@@ -209,6 +224,11 @@ public static class Backup
                             if (ProcRunner.Exec("powercfg.exe", $"/setacvalueindex {e.Path} {e.Name} {e.Extra} {e.Data}").Code != 0)
                                 throw new Exception(L.T("Güç ayarı geri yüklenemedi."));
                             Log.Dim(L.F("  [<] Güç ayarı {0}… → {1}", e.Extra[..8], e.Data));
+                            break;
+                        case "cmd":
+                            if (ProcRunner.Exec(e.Path, e.Data, 60000).Code != 0)
+                                throw new Exception(L.T("Ayar geri yüklenemedi: ") + e.Name);
+                            Log.Dim($"  [<] {e.Name} → {e.Data}");
                             break;
                         case "pscheme":
                             if (ProcRunner.Exec("powercfg.exe", "/setactive " + e.Data).Code != 0)

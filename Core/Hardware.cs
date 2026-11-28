@@ -256,7 +256,7 @@ public class HwInfo
         return h;
     }
 
-    static void Try(Action a) { try { a(); } catch { } }
+    static void Try(Action a) { try { a(); } catch (Exception ex) { Diag.Write("HwInfo.Detect", ex); } }
 
     public string RamTypeText => Ram.Type switch { 26 => "DDR4", 34 => "DDR5", 24 => "DDR3", 35 => "LPDDR5", 30 => "LPDDR4", _ => "RAM" };
     public DiskInfo SystemDisk => Disks.FirstOrDefault(d => d.IsSystem) ?? Disks.FirstOrDefault();

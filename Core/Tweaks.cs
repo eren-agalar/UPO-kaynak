@@ -20,6 +20,7 @@ public class RegOp
         {
             try { return Convert.ToInt32(cur) == (int)Value; } catch { return false; }
         }
+        if (Kind == RegistryValueKind.Binary) return cur is byte[] a && Value is byte[] b && a.AsSpan().SequenceEqual(b);
         return string.Equals(cur.ToString(), Value.ToString(), StringComparison.OrdinalIgnoreCase);
     }
 }
@@ -28,25 +29,33 @@ public class Tweak
 {
     public string Id, Title, Desc, Cat;
     public bool Balanced, Competitive, NeedsRestart;
+    /// <summary>Microsoft'un belgelemediği, etkisi kanıtlanmamış ayar: yalnızca Özel profilde, uyarıyla sunulur ve skora katılmaz.</summary>
+    public bool Experimental;
     public int Weight = 4;
     public List<RegOp> Ops = new();
+    /// <summary>Cihaza göre değişen kayıt defteri işlemleri (ör. her ağ kartı veya USB cihazı için ayrı anahtar).</summary>
+    public Func<List<RegOp>> OpsFn;
+
+    public List<RegOp> AllOps => OpsFn == null ? Ops : Ops.Concat(OpsFn()).ToList();
+    /// <summary>Skora ve taramaya yalnızca bir profile dahil olan ayarlar katılır; Özel'e özgü ve deneysel ayarlar katılmaz.</summary>
+    public bool Scored => (Balanced || Competitive) && !Experimental;
     public Func<bool> CheckFn, SupportedFn;
     public Action<Profile> ApplyFn;
     public Action AfterApply;
 
-    public bool Supported { get { try { return SupportedFn?.Invoke() ?? true; } catch { return false; } } }
+    public bool Supported { get { try { return SupportedFn?.Invoke() ?? (OpsFn == null || OpsFn().Count > 0); } catch (Exception ex) { Diag.Write("Tweak.Supported " + Id, ex); return false; } } }
     public bool InProfile(Profile p) => p == Profile.Balanced ? Balanced : p == Profile.Competitive ? Competitive : false;
 
     public bool IsApplied()
     {
-        try { return CheckFn != null ? CheckFn() : Ops.All(o => o.IsSet()); }
-        catch { return false; }
+        try { if (CheckFn != null) return CheckFn(); var ops = AllOps; return ops.Count > 0 && ops.All(o => o.IsSet()); }
+        catch (Exception ex) { Diag.Write("Tweak.IsApplied " + Id, ex); return false; }
     }
 
     public void Apply(Profile p)
     {
         if (ApplyFn != null) ApplyFn(p);
-        else foreach (var o in Ops) Reg.Set(Id, o.Hive, o.Path, o.Name, o.Value, o.Kind);
+        else foreach (var o in AllOps) Reg.Set(Id, o.Hive, o.Path, o.Name, o.Value, o.Kind);
         AfterApply?.Invoke();
     }
 }
@@ -224,6 +233,17 @@ public static class Tweaks
                 new RegOp("HKCU", CDM, "SubscribedContent-353694Enabled", 0),
                 new RegOp("HKCU", CDM, "SubscribedContent-353696Enabled", 0),
                 new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement", "ScoobeSystemSettingEnabled", 0),
+                // v1.6: kilit ekranı ipuçları, güncelleme sonrası karşılama, Ayarlar önerileri, önceden yüklenen uygulamalar, Gezgin reklamları
+                new RegOp("HKCU", CDM, "SubscribedContent-338387Enabled", 0),
+                new RegOp("HKCU", CDM, "SubscribedContent-338393Enabled", 0),
+                new RegOp("HKCU", CDM, "SubscribedContent-310093Enabled", 0),
+                new RegOp("HKCU", CDM, "SubscribedContent-314563Enabled", 0),
+                new RegOp("HKCU", CDM, "RotatingLockScreenOverlayEnabled", 0),
+                new RegOp("HKCU", CDM, "OemPreInstalledAppsEnabled", 0),
+                new RegOp("HKCU", CDM, "PreInstalledAppsEnabled", 0),
+                new RegOp("HKCU", CDM, "PreInstalledAppsEverEnabled", 0),
+                new RegOp("HKCU", CDM, "SubscribedContentEnabled", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ShowSyncProviderNotifications", 0),
             },
         },
         new Tweak
@@ -261,7 +281,212 @@ public static class Tweaks
             Ops = { new RegOp("HKLM", @"SYSTEM\CurrentControlSet\Services\DiagTrack", "Start", 4) },
             AfterApply = () => ProcRunner.Capture("sc.exe", "stop DiagTrack", 15000),
         },
+
+        // ───────────── v1.6: ek güç, giriş ve ağ ayarları ─────────────
+        new Tweak
+        {
+            Id = "cpu", Cat = L.T("Güç"), Title = L.T("İşlemci çekirdek park etme kapalı, en düşük işlemci durumu %100"), Weight = 3, Competitive = true,
+            Desc = L.T("Tüm çekirdekler uyanık kalır ve işlemci frekansı düşmez (yalnızca prizdeyken). Daha fazla ısı ve güç tüketimi; masaüstü için önerilir."),
+            SupportedFn = () => Power.QueryAc(Power.CpuSub, Power.CpuMinCores) != null && Power.QueryAc(Power.CpuSub, Power.CpuMinState) != null,
+            CheckFn = () => Power.QueryAc(Power.CpuSub, Power.CpuMinCores) == 100 && Power.QueryAc(Power.CpuSub, Power.CpuMinState) == 100,
+            ApplyFn = _ => { Power.SetAc("cpu", Power.CpuSub, Power.CpuMinCores, 100); Power.SetAc("cpu", Power.CpuSub, Power.CpuMinState, 100); },
+        },
+        new Tweak
+        {
+            Id = "usbdev", Cat = L.T("Giriş"), Title = L.T("USB cihazlarının boşta uyku moduna geçmesi kapalı"), Weight = 2, Competitive = true, NeedsRestart = true,
+            Desc = L.T("Fare, klavye ve kulaklık gibi bağlı USB cihazlarda cihaz düzeyindeki güç tasarrufunu kapatır (gecikme sıçramalarını önler)."),
+            OpsFn = () => Devices.UsbDeviceParams().SelectMany(p => new[]
+            {
+                new RegOp("HKLM", p, "EnhancedPowerManagementEnabled", 0),
+                new RegOp("HKLM", p, "AllowIdleIrpInD3", 0),
+                new RegOp("HKLM", p, "SelectiveSuspendEnabled", 0),
+            }).ToList(),
+        },
+        new Tweak
+        {
+            Id = "nicpower", Cat = L.T("Ağ"), Title = L.T("Ağ kartının güç tasarrufu kapalı"), Weight = 2, Competitive = true, NeedsRestart = true,
+            Desc = L.T("Windows'un enerji tasarrufu için ağ kartını kapatmasını engeller (Aygıt Yöneticisi → Güç Yönetimi). Ping sıçramalarını azaltır."),
+            OpsFn = () => Devices.PhysicalNics().Select(p => new RegOp("HKLM", p, "PnPCapabilities", 24)).ToList(),
+        },
+        new Tweak
+        {
+            Id = "nagle", Cat = L.T("Ağ"), Title = L.T("Nagle algoritması kapalı (TCP paketleri bekletilmez)"), Weight = 2, Competitive = true, NeedsRestart = true,
+            Desc = L.T("Küçük TCP paketlerinin birleştirilmek için bekletilmesini kapatır. TCP kullanan oyunlarda tepki süresine yardımcı olabilir; UDP kullanan oyunları etkilemez."),
+            OpsFn = () => Devices.ActiveTcpInterfaces().SelectMany(p => new[]
+            {
+                new RegOp("HKLM", p, "TcpAckFrequency", 1),
+                new RegOp("HKLM", p, "TCPNoDelay", 1),
+            }).ToList(),
+        },
+        new Tweak
+        {
+            Id = "tcpglobal", Cat = L.T("Ağ"), Title = L.T("TCP: RSC, ECN, zaman damgası ve sezgisel ölçekleme kapalı"), Weight = 2, Competitive = true,
+            Desc = L.T("Paketleri gruplayan veya geciktirebilen TCP özelliklerini kapatır (netsh). Önceki değerler yedeklenir."),
+            SupportedFn = () => Devices.ReadTcpGlobals().Count == Devices.TcpSettings.Length,
+            CheckFn = Devices.TcpGlobalsDisabled,
+            ApplyFn = _ => Devices.DisableTcpGlobals("tcpglobal"),
+        },
+        new Tweak
+        {
+            Id = "visualfx", Cat = "Windows", Title = L.T("Görsel efektler: en iyi performans"), Weight = 2, Competitive = true, NeedsRestart = true,
+            Desc = L.T("Sürüklerken pencere içeriği, gölgeler, Peek ve saydam seçim kutusu gibi efektleri kapatır; yazı tipi yumuşatma açık kalır."),
+            Ops =
+            {
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects", "VisualFXSetting", 3),
+                new RegOp("HKCU", @"Control Panel\Desktop", "UserPreferencesMask", new byte[] { 0x90, 0x12, 0x03, 0x80, 0x10, 0x00, 0x00, 0x00 }, RegistryValueKind.Binary),
+                new RegOp("HKCU", @"Control Panel\Desktop", "DragFullWindows", "0", SZ),
+                new RegOp("HKCU", @"Control Panel\Desktop", "FontSmoothing", "2", SZ),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ListviewAlphaSelect", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ListviewShadow", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\DWM", "EnableAeroPeek", 0),
+            },
+        },
+        new Tweak
+        {
+            Id = "widgets", Cat = L.T("Arka plan"), Title = L.T("Haberler ve ilgi alanları / Pencere öğeleri kapalı"), Weight = 2, Competitive = true,
+            Desc = L.T("Görev çubuğundaki haber ve hava durumu panelini (Windows 10) ve Pencere Öğeleri'ni (Windows 11) kapatır; arka planda çalışan işlemleri azaltır."),
+            Ops =
+            {
+                new RegOp("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\Windows Feeds", "EnableFeeds", 0),
+                new RegOp("HKLM", @"SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0),
+            },
+        },
+        new Tweak
+        {
+            Id = "maps", Cat = L.T("Arka plan"), Title = L.T("Çevrimdışı haritaların otomatik güncellenmesi kapalı"), Weight = 1, Balanced = true, Competitive = true,
+            Desc = L.T("Windows'un arka planda harita verisi indirmesini durdurur."),
+            Ops = { new RegOp("HKLM", @"SYSTEM\Maps", "AutoUpdateEnabled", 0) },
+        },
+
+        // ───────────── v1.6: gizlilik ─────────────
+        new Tweak
+        {
+            Id = "privacy", Cat = L.T("Gizlilik"), Title = L.T("Reklam kimliği ve kişiselleştirilmiş öneriler kapalı"), Weight = 2, Balanced = true, Competitive = true,
+            Desc = L.T("Uygulamaların reklam kimliğini kullanmasını, tanılama verisine göre öneri gösterilmesini ve web sitelerinin dil listesine erişmesini kapatır."),
+            Ops =
+            {
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 0),
+                new RegOp("HKCU", @"Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", 1),
+                new RegOp("HKCU", @"Software\Policies\Microsoft\Windows\CloudContent", "DisableTailoredExperiencesWithDiagnosticData", 1),
+                new RegOp("HKCU", @"Software\Policies\Microsoft\Windows\CloudContent", "DisableThirdPartySuggestions", 1),
+                new RegOp("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableWindowsConsumerFeatures", 1),
+            },
+        },
+        new Tweak
+        {
+            Id = "telemetrypol", Cat = L.T("Gizlilik"), Title = L.T("Tanılama verisi en aza, etkinlik geçmişi ve geri bildirim istekleri kapalı"), Weight = 2, Balanced = true, Competitive = true,
+            Desc = L.T("Telemetri ilkesini en düşük düzeye ayarlar, etkinlik geçmişini ve \"Geri bildirim verin\" pencerelerini kapatır. Ayarlar'da \"kuruluşunuz tarafından yönetiliyor\" yazısı görünebilir."),
+            Ops =
+            {
+                new RegOp("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0),
+                new RegOp("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowDeviceNameInTelemetry", 0),
+                new RegOp("HKLM", @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection", "AllowTelemetry", 0),
+                new RegOp("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\System", "PublishUserActivities", 0),
+                new RegOp("HKLM", @"SOFTWARE\Policies\Microsoft\Windows\System", "UploadUserActivities", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Siuf\Rules", "NumberOfSIUFInPeriod", 0),
+            },
+        },
+        new Tweak
+        {
+            Id = "typing", Cat = L.T("Gizlilik"), Title = L.T("Yazma, mürekkep ve çevrimiçi konuşma verisi toplama kapalı"), Weight = 1,
+            Desc = L.T("Klavye ve el yazısı örneklerinin toplanmasını ve çevrimiçi konuşma tanımayı kapatır. Sesle yazma (Win+H) çalışmaz. Yalnızca Özel profilde."),
+            Ops =
+            {
+                new RegOp("HKCU", @"Software\Microsoft\InputPersonalization", "RestrictImplicitInkCollection", 1),
+                new RegOp("HKCU", @"Software\Microsoft\InputPersonalization", "RestrictImplicitTextCollection", 1),
+                new RegOp("HKCU", @"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0),
+            },
+        },
+        new Tweak
+        {
+            Id = "sync", Cat = L.T("Gizlilik"), Title = L.T("Windows ayar eşitlemesi kapalı"), Weight = 1,
+            Desc = L.T("Tema, parola, tarayıcı ve erişilebilirlik ayarlarının Microsoft hesabıyla eşitlenmesini kapatır (Windows 10). Yalnızca Özel profilde."),
+            SupportedFn = () => Build < 22000,
+            Ops =
+            {
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\SettingSync", "SyncPolicy", 5),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\SettingSync\Groups\Personalization", "Enabled", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\SettingSync\Groups\BrowserSettings", "Enabled", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\SettingSync\Groups\Credentials", "Enabled", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\SettingSync\Groups\Accessibility", "Enabled", 0),
+                new RegOp("HKCU", @"Software\Microsoft\Windows\CurrentVersion\SettingSync\Groups\Windows", "Enabled", 0),
+            },
+        },
+        new Tweak
+        {
+            Id = "appperms", Cat = L.T("Gizlilik"), Title = L.T("Uygulama izinleri: konum, kişiler, takvim, e-posta, mesajlar kapalı"), Weight = 1,
+            Desc = L.T("Mağaza uygulamalarının konum, hesap bilgisi, kişiler, takvim, arama geçmişi, e-posta, görevler, mesajlar, bildirimler ve tanılama bilgisine erişimini kapatır. Hava durumu ve harita gibi uygulamalar konumu kullanamaz. Yalnızca Özel profilde."),
+            Ops =
+            {
+                new RegOp("HKCU", CAM + "location", "Value", "Deny", SZ),
+                new RegOp("HKCU", CAM + "appDiagnostics", "Value", "Deny", SZ),
+                new RegOp("HKCU", CAM + "userAccountInformation", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "userNotificationListener", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "contacts", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "appointments", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "phoneCall", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "phoneCallHistory", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "email", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "userDataTasks", "Value", "Deny", SZ),
+                new RegOp("HKLM", CAM + "chat", "Value", "Deny", SZ),
+            },
+        },
+
+        // ───────────── v1.6: deneysel (belgelenmemiş) ─────────────
+        new Tweak
+        {
+            Id = "exp_latency", Cat = L.T("Deneysel"), Experimental = true, Weight = 0, NeedsRestart = true,
+            Title = L.T("DENEYSEL · Güç gecikme toleransları en düşük (DPC/ISR)"),
+            Desc = L.T("Belgelenmemiş güç ve ekran kartı gecikme toleransı değerlerini 1'e ayarlar. Etkisi kanıtlanmamıştır; bazı sistemlerde ısınma veya kararsızlık yapabilir. Skora katılmaz."),
+            Ops = LatencyOps(),
+        },
+        new Tweak
+        {
+            Id = "exp_kernel", Cat = L.T("Deneysel"), Experimental = true, Weight = 0, NeedsRestart = true,
+            Title = L.T("DENEYSEL · Çekirdek zamanlayıcı değerleri (QuantumLength, TimeIncrement)"),
+            Desc = L.T("Session Manager\\kernel altındaki belgelenmemiş zamanlayıcı değerlerini değiştirir. Windows bu değerlerin çoğunu yok sayabilir; sorun yaşarsanız Modül 08 ile geri alın. Skora katılmaz."),
+            Ops =
+            {
+                new RegOp("HKLM", KERNEL, "PriorityControl", 0x32),
+                new RegOp("HKLM", KERNEL, "DisableOverlappedExecution", 0),
+                new RegOp("HKLM", KERNEL, "TimeIncrement", 0x0f),
+                new RegOp("HKLM", KERNEL, "QuantumLength", 0x14),
+            },
+        },
+        new Tweak
+        {
+            Id = "exp_threaddpc", Cat = L.T("Deneysel"), Experimental = true, Weight = 0, NeedsRestart = true,
+            Title = L.T("DENEYSEL · İş parçacıklı DPC'ler kapalı (ThreadDpcEnable)"),
+            Desc = L.T("Sürücü kesmelerinin iş parçacığı olarak çalıştırılmasını kapatır. Bazı ses ve ağ sürücüleriyle sorun çıkarabilir. Skora katılmaz."),
+            Ops = { new RegOp("HKLM", KERNEL, "ThreadDpcEnable", 0) },
+        },
     };
+
+    const string CAM = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\";
+    const string KERNEL = @"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+
+    static List<RegOp> LatencyOps()
+    {
+        const string pw = @"SYSTEM\CurrentControlSet\Control\Power";
+        const string gp = @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Power";
+        var ops = new List<RegOp>();
+        foreach (var n in new[] { "ExitLatency", "ExitLatencyCheckEnabled", "Latency", "LatencyToleranceDefault", "LatencyToleranceFSVP",
+                                  "LatencyTolerancePerfOverride", "LatencyToleranceScreenOffIR", "RtlCapabilityCheckLatency" })
+            ops.Add(new RegOp("HKLM", pw, n, 1));
+        foreach (var n in new[] { "DefaultD3TransitionLatencyActivelyUsed", "DefaultD3TransitionLatencyIdleLongTime", "DefaultD3TransitionLatencyIdleMonitorOff",
+                                  "DefaultD3TransitionLatencyIdleNoContext", "DefaultD3TransitionLatencyIdleShortTime", "DefaultD3TransitionLatencyIdleVeryLongTime",
+                                  "DefaultLatencyToleranceIdle0", "DefaultLatencyToleranceIdle0MonitorOff", "DefaultLatencyToleranceIdle1",
+                                  "DefaultLatencyToleranceIdle1MonitorOff", "DefaultLatencyToleranceMemory", "DefaultLatencyToleranceNoContext",
+                                  "DefaultLatencyToleranceNoContextMonitorOff", "DefaultLatencyToleranceOther", "DefaultLatencyToleranceTimerPeriod",
+                                  "DefaultMemoryRefreshLatencyToleranceActivelyUsed", "DefaultMemoryRefreshLatencyToleranceMonitorOff",
+                                  "DefaultMemoryRefreshLatencyToleranceNoContext", "Latency", "MaxIAverageGraphicsLatencyInOneBucket",
+                                  "MiracastPerfTrackGraphicsLatency", "MonitorLatencyTolerance", "MonitorRefreshLatencyTolerance", "TransitionLatency" })
+            ops.Add(new RegOp("HKLM", gp, n, 1));
+        return ops;
+    }
 
     static Dictionary<string, string> ParseDx(string s)
     {

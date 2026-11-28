@@ -101,11 +101,18 @@ public class OptimizePage : PageBase
         var todo = rows.Where(r => r.Checked && r.Enabled && !Applied.Contains(((Tweak)r.Data).Id)).ToList();
         if (todo.Count == 0)
         {
-            MessageBox.Show(Main, L.T("Seçili ayarların hepsi zaten uygulanmış görünüyor."), "UPO", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            HudMessageBox.Show(Main, L.T("Seçili ayarların hepsi zaten uygulanmış görünüyor."), "UPO", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         var names = string.Join("\n", todo.Take(12).Select(r => "• " + r.Title)) + (todo.Count > 12 ? L.F("\n… ve {0} ayar daha", todo.Count - 12) : "");
         if (!Main.Confirm(L.F("Şu {0} ayar uygulanacak:\n\n{1}\n\nHer değişikliğin orijinal değeri yedeklenecek. Devam edilsin mi?", todo.Count, names), "Optimizasyon")) return;
+        var exp = todo.Where(r => ((Tweak)r.Data).Experimental).ToList();
+        if (exp.Count > 0 && !Main.Confirm(L.F("Seçiminizde {0} DENEYSEL ayar var:\n\n{1}\n\nBunlar Microsoft tarafından belgelenmemiş değerlerdir; FPS artışı kanıtlanmamıştır ve bazı sistemlerde kararsızlığa yol açabilir. Sorun yaşarsanız Modül 08 ile geri alabilirsiniz.\n\nDeneysel ayarlar da uygulansın mı?",
+                exp.Count, string.Join("\n", exp.Select(r => "• " + r.Title))), L.T("Deneysel ayarlar"), true))
+        {
+            todo = todo.Except(exp).ToList();
+            if (todo.Count == 0) return;
+        }
 
         var prof = profile;
         _ = Run(L.T("Optimizasyon uygulanıyor"), async () =>
@@ -127,6 +134,7 @@ public class OptimizePage : PageBase
                 }
                 catch (Exception ex) { r.SetTag(L.T("HATA"), Red); r.Status = RowStatus.Bad; Log.Err($"  [X] {t.Title}: {ex.Message}"); }
             }
+            if (ok > 0) { State.Data.LastProfile = prof; State.Save(); await Task.Run(() => ResetCheck.Remember()); }
             Log.Ok(L.F("[OK] {0}/{1} ayar uygulandı. Yeniden tarama yapılıyor…", ok, todo.Count));
             await AppState.Scan();
             if (restart) Main.AskRestart(L.T("Bazı ayarların (ör. GPU zamanlaması) tam olarak geçerli olması için yeniden başlatma gerekiyor."));
@@ -216,7 +224,7 @@ public class StartupPage : PageBase
     void DisableRecommended()
     {
         var todo = entries.Where(e => e.Enabled && e.Class == StartupClass.Recommended).ToList();
-        if (todo.Count == 0) { MessageBox.Show(Main, L.T("Kapatılması önerilen açık bir başlangıç uygulaması yok."), "UPO"); return; }
+        if (todo.Count == 0) { HudMessageBox.Show(Main, L.T("Kapatılması önerilen açık bir başlangıç uygulaması yok."), "UPO"); return; }
         if (!Main.Confirm(L.T("Şu uygulamalar açılışta başlamayacak:\n\n") + string.Join("\n", todo.Select(e => "• " + e.Name)) + "\n\nDevam edilsin mi?", L.T("Başlangıç"))) return;
         foreach (var e in todo)
         {
@@ -270,7 +278,7 @@ public class CleanPage : PageBase
             total += t.Size;
             r.SetTag(Fmt.Size(t.Size), t.Size > 200L << 20 ? Amber : Cyan);
         }
-        info.Text = $"Temizlenebilir toplam: {Fmt.Size(total)}";
+        info.Text = L.F("Temizlenebilir toplam: {0}", Fmt.Size(total));
     }
 
     void Clean()

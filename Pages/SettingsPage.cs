@@ -44,7 +44,7 @@ public class ChoiceRow : HControl
     {
         var g = e.Graphics; G.Hq(g);
         g.Clear(Card);
-        using (var lp = new Pen(Line)) g.DrawLine(lp, P(10), Height - 1, Width - P(10), Height - 1);
+        using (var lp = new Pen(LineSoft)) g.DrawLine(lp, P(14), Height - 1, Width - P(14), Height - 1);
         if (rects.Length != options.Length) Layout2();
         int right = (rects.Length > 0 ? rects[0].Left : Width) - P(14);
         G.Text(g, title, FBold, Fg, new Rectangle(P(14), P(10), right - P(14), P(20)), TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis);
@@ -55,9 +55,13 @@ public class ChoiceRow : HControl
             bool sel = i == selected;
             using (var path = G.Cut(r, P(6)))
             {
-                using var b = new SolidBrush(sel ? Yellow : i == hover ? Card2 : Card);
-                g.FillPath(b, path);
-                using var p = new Pen(sel ? Yellow : Line, P(1.2f));
+                if (sel)
+                {
+                    G.Glow(g, path, Yellow, .9f, 3);
+                    using var b = G.VGrad(r, Mix(Yellow, Color.White, .22f), Yellow); g.FillPath(b, path);
+                }
+                else { using var b = new SolidBrush(i == hover ? Card3 : Card2); g.FillPath(b, path); }
+                using var p = new Pen(sel ? Yellow : i == hover ? Mix(Line, Yellow, .5f) : Line, P(1.2f));
                 g.DrawPath(p, path);
             }
             int tx = r.X;
@@ -79,6 +83,7 @@ public class SettingsPage : PageBase
 {
     readonly HudPanel restartBanner;
     readonly HudPanel whitelistCard;
+    readonly RowItem trayMin, trayClose;
     readonly Panel host = new() { BackColor = Bg };
     readonly string startAccent = Settings.S.Accent, startLang = Settings.S.Lang;
     bool loaded;
@@ -97,8 +102,13 @@ public class SettingsPage : PageBase
             (ButtonRow(reopen), DockStyle.Right));
         restartBanner.Height = P(66);
 
+        // SİSTEM TEPSİSİ
+        trayMin = Switch(L.T("Simge durumunda tepsiye gizle"), L.T("Küçültünce görev çubuğundan kalkar, saatin yanındaki UPO simgesinden açılır."), S.TrayOnMinimize, v => S.TrayOnMinimize = v);
+        trayClose = Switch(L.T("Kapatınca tepsiye küçült"), L.T("Kapat (X) düğmesi UPO'yu kapatmaz, tepsiye gizler. Tamamen kapatmak için tepsi menüsü → Çıkış."), S.TrayOnClose, v => S.TrayOnClose = v);
+        Settings.Changed += () => { if (trayMin.Checked != S.TrayOnMinimize) trayMin.Checked = S.TrayOnMinimize; if (trayClose.Checked != S.TrayOnClose) trayClose.Checked = S.TrayOnClose; };
+
         // GENEL VE GÖRÜNÜM
-        var autoScan = Switch(L.T("Açılışta otomatik tarama"), L.T("UPO açılınca sistemi tarayıp skoru gösterir (hiçbir ayarı değiştirmez)."), S.AutoScan, v => S.AutoScan = v);
+        var autoScan =Switch(L.T("Açılışta otomatik tarama"), L.T("UPO açılınca sistemi tarayıp skoru gösterir (hiçbir ayarı değiştirmez)."), S.AutoScan, v => S.AutoScan = v);
         var accentIdx = Array.FindIndex(Accents, a => a.id == S.Accent);
         var accent = new ChoiceRow(L.T("Vurgu rengi"), L.T("Arayüzün ana rengi. Yeniden açınca geçerli olur."),
             Accents.Select(a => L.T(a.name)).ToArray(), accentIdx, Accents.Select(a => a.c).ToArray());
@@ -162,6 +172,7 @@ public class SettingsPage : PageBase
         Compose(scroll, null,
             (restartBanner, DockStyle.Top), (Gap(10), DockStyle.Top),
             (Section(L.T("Genel ve görünüm"), autoScan, accent, showLog, lang), DockStyle.Top), (Gap(14), DockStyle.Top),
+            (Section(L.T("Sistem tepsisi"), trayMin, trayClose), DockStyle.Top), (Gap(14), DockStyle.Top),
             (Section(L.T("Güncelleme"), autoUpd, upd), DockStyle.Top), (Gap(14), DockStyle.Top),
             (Section(L.T("Güvenlik ve yedek"), rp, restart, exp, folder), DockStyle.Top), (Gap(14), DockStyle.Top),
             (Section(L.T("Modüller"), prof, bench, report), DockStyle.Top), (Gap(14), DockStyle.Top),
@@ -248,11 +259,11 @@ public class SettingsPage : PageBase
 
     void ExportBackup()
     {
-        if (Backup.Entries.Count == 0) { MessageBox.Show(Main, L.T("Dışa aktarılacak yedek yok. Henüz hiçbir ayar değiştirilmemiş."), "UPO"); return; }
+        if (Backup.Entries.Count == 0) { HudMessageBox.Show(Main, L.T("Dışa aktarılacak yedek yok. Henüz hiçbir ayar değiştirilmemiş."), "UPO"); return; }
         using var d = new SaveFileDialog { Filter = L.T("UPO yedeği") + " (*.upobackup)|*.upobackup", FileName = $"UPO-Yedek-{Environment.MachineName}-{DateTime.Now:yyyyMMdd-HHmm}.upobackup" };
         if (d.ShowDialog(Main) != DialogResult.OK) return;
         try { int n = Backup.Export(d.FileName); Log.Ok(L.F("[OK] {0} yedek kaydı dışa aktarıldı: {1}", n, d.FileName)); }
-        catch (Exception ex) { Log.Err("[X] " + ex.Message); MessageBox.Show(Main, ex.Message, "UPO"); }
+        catch (Exception ex) { Log.Err("[X] " + ex.Message); HudMessageBox.Show(Main, ex.Message, "UPO"); }
     }
 
     void ImportBackup()
@@ -270,16 +281,16 @@ public class SettingsPage : PageBase
         {
             var (add, skip, machine) = Backup.Import(file);
             Log.Ok(L.F("[OK] Yedek içeri alındı ({0}): {1} kayıt eklendi, {2} kayıt zaten vardı.", machine, add, skip));
-            MessageBox.Show(Main, L.F("{0} kayıt eklendi. Geri almak için 08 · Tümünü Geri Al sayfasını kullan.", add), "UPO");
+            HudMessageBox.Show(Main, L.F("{0} kayıt eklendi. Geri almak için 08 · Tümünü Geri Al sayfasını kullan.", add), "UPO");
         }
-        catch (Exception ex) { Log.Err("[X] " + ex.Message); MessageBox.Show(Main, ex.Message, "UPO", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        catch (Exception ex) { Log.Err("[X] " + ex.Message); HudMessageBox.Show(Main, ex.Message, "UPO", MessageBoxButtons.OK, MessageBoxIcon.Error); }
     }
 
     void ResetData()
     {
         if (Backup.Entries.Count > 0)
         {
-            MessageBox.Show(Main, L.F("Bekleyen {0} yedek kaydı var. Verileri sıfırlarsan bu değişiklikleri geri alamazsın.\n\nÖnce 08 · Tümünü Geri Al ile ayarları eski hâline döndür (veya yedeği dışa aktar).", Backup.Entries.Count),
+            HudMessageBox.Show(Main, L.F("Bekleyen {0} yedek kaydı var. Verileri sıfırlarsan bu değişiklikleri geri alamazsın.\n\nÖnce 08 · Tümünü Geri Al ile ayarları eski hâline döndür (veya yedeği dışa aktar).", Backup.Entries.Count),
                 "UPO", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }

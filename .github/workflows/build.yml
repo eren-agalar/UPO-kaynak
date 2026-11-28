@@ -1,0 +1,36 @@
+name: Derleme ve test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Birim testleri
+        run: dotnet test tests/UPO.Tests/UPO.Tests.csproj -c Release
+
+      - name: Tek dosyalık UPO.exe
+        run: dotnet publish FpsAtolyesi.csproj -c Release -o publish
+
+      - name: Kurulum dosyası (NSIS)
+        run: |
+          choco install nsis -y --no-progress
+          & "C:\Program Files (x86)\NSIS\makensis.exe" installer/UPO.nsi
+
+      # Not: Güncelleme bildirimi (upo-update.json) burada İMZALANMAZ.
+      # Gizli anahtar CI'ya konmaz; imzalama RELEASE.md'deki adımlarla yerel bilgisayarda yapılır.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UPO-${{ github.sha }}
+          path: |
+            publish/UPO.exe
+            publish/UPO-Setup-*.exe

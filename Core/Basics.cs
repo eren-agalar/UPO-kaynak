@@ -78,10 +78,14 @@ public static class Fmt
 
 public static class Paths
 {
+    /// <summary>Yalnızca öz-test için: veriler (yedek, durum) ayrı bir klasöre yazılır, kullanıcının gerçek yedeğine dokunulmaz.</summary>
+    public static string Override;
+
     public static string Data
     {
         get
         {
+            if (Override != null) { Directory.CreateDirectory(Override); return Override; }
             var root = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
             var d = Path.Combine(root, "UPO");
             if (!Directory.Exists(d))
@@ -100,6 +104,74 @@ public static class Paths
         }
     }
     public static readonly JsonSerializerOptions Json = new() { IncludeFields = true, WriteIndented = true };
+
+    /// <summary>
+    /// Veri klasörünü yalnızca SYSTEM ve Yöneticiler yazabilecek şekilde kilitler.
+    /// ProgramData'nın varsayılan izinleri standart kullanıcıların dosya oluşturmasına izin verir; bu da yedek dosyasının
+    /// veya indirilen güncellemenin yanına dosya konarak yönetici yetkisi elde edilmesine yol açabilir.
+    /// </summary>
+    public static void Secure(string dir)
+    {
+        try
+        {
+            var admins = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
+            var users = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinUsersSid, null);
+            const System.Security.AccessControl.InheritanceFlags inh = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
+            var ds = new System.Security.AccessControl.DirectorySecurity();
+            ds.SetOwner(admins);
+            ds.SetAccessRuleProtection(true, false);
+            ds.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(system, System.Security.AccessControl.FileSystemRights.FullControl, inh, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            ds.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(admins, System.Security.AccessControl.FileSystemRights.FullControl, inh, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            ds.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(users, System.Security.AccessControl.FileSystemRights.ReadAndExecute, inh, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+            new DirectoryInfo(dir).SetAccessControl(ds);
+            // Alt öğeler: sahibi Yöneticiler olsun, açık (kullanıcının eklediği) izinler kaldırılıp üst klasörden devralınsın.
+            foreach (var fsi in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    if (fsi is DirectoryInfo di)
+                    {
+                        var s = new System.Security.AccessControl.DirectorySecurity();
+                        s.SetOwner(admins); s.SetAccessRuleProtection(false, false);
+                        di.SetAccessControl(s);
+                    }
+                    else if (fsi is FileInfo fi)
+                    {
+                        var s = new System.Security.AccessControl.FileSecurity();
+                        s.SetOwner(admins); s.SetAccessRuleProtection(false, false);
+                        fi.SetAccessControl(s);
+                    }
+                }
+                catch (Exception ex) { Diag.Write("Paths.Secure " + fsi.FullName, ex); }
+            }
+        }
+        catch (Exception ex) { Diag.Write("Paths.Secure", ex); }
+    }
+}
+
+/// <summary>
+/// Teşhis günlüğü (C:\ProgramData\UPO\upo.log). Sessizce yutulan hataları kaydeder; yalnızca bu bilgisayarda tutulur, hiçbir yere gönderilmez.
+/// </summary>
+public static class Diag
+{
+    static readonly object Lock = new();
+    public static string FilePath => Path.Combine(Paths.Data, "upo.log");
+
+    public static void Write(string context, Exception ex = null)
+    {
+        try
+        {
+            lock (Lock)
+            {
+                var f = FilePath;
+                var fi = new FileInfo(f);
+                if (fi.Exists && fi.Length > 1_000_000) File.Move(f, f + ".1", true);
+                File.AppendAllText(f, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {context}{(ex != null ? ": " + ex.GetType().Name + ": " + ex.Message : "")}\n");
+            }
+        }
+        catch { /* Günlük yazılamıyorsa yapılacak bir şey yok. */ }
+    }
 }
 
 /// <summary>Kalıcı uygulama durumu (önce/sonra skorları vb.). Yalnızca bu bilgisayarda saklanır.</summary>
@@ -115,6 +187,11 @@ public class AppData
     public DateTime? LastRestorePoint;
     public BenchResult LastBench;
     public string LastVersion;
+    // v1.6: güncelleme sonrası kontrol
+    public string LastWinBuild;          // son açılıştaki Windows derlemesi (ör. 19044.5011)
+    public string ResetDismissed;        // reddedilen "sıfırlanan ayarlar" listesinin imzası
+    public Profile? LastProfile;         // Tek Tık'ta en son uygulanan profil
+    public List<string> AppliedTweaks;   // son kontrolde uygulanmış görünen ayarlar (null: henüz kontrol yapılmadı)
 }
 
 public static class State
@@ -125,11 +202,11 @@ public static class State
     public static void Load()
     {
         try { if (File.Exists(FilePath)) Data = JsonSerializer.Deserialize<AppData>(File.ReadAllText(FilePath), Paths.Json) ?? new(); }
-        catch { Data = new(); }
+        catch (Exception ex) { Diag.Write("State.Load", ex); Data = new(); }
     }
     public static void Save()
     {
-        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(Data, Paths.Json)); } catch { }
+        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(Data, Paths.Json)); } catch (Exception ex) { Diag.Write("State.Save", ex); }
     }
 }
 
@@ -155,7 +232,7 @@ public static class ProcRunner
             Task.WaitAll(new Task[] { o, e }, 2000);
             return (p.ExitCode, (o.IsCompleted ? o.Result : "") + (e.IsCompleted ? e.Result : ""));
         }
-        catch { return (-1, ""); }
+        catch (Exception ex) { Diag.Write($"ProcRunner {exe} {args}", ex); return (-1, ""); }
     }
 
     /// <summary>Uzun süren komutu satır satır okuyarak çalıştırır (SFC/DISM ilerlemesi için).</summary>
